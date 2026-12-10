@@ -31,11 +31,36 @@ load_dotenv()
 app = Flask(__name__, static_folder="static")
 
 FEED_URL = os.getenv("GTFS_RT_VEHICLE_POSITIONS_URL", "").strip()
-API_KEY = os.getenv("NSW_OPEN_DATA_API_KEY", "").strip()
+API_KEY = (
+    os.getenv("TFNSW_API_KEY", "").strip()
+    or os.getenv("NSW_OPEN_DATA_API_KEY", "").strip()
+)
 API_KEY_HEADER = os.getenv("NSW_API_KEY_HEADER", "Authorization").strip()
 API_KEY_PREFIX = os.getenv("NSW_API_KEY_PREFIX", "apikey ")
 REFRESH_SECONDS = max(5, int(os.getenv("REFRESH_SECONDS", "15")))
 REQUEST_TIMEOUT = max(3, int(os.getenv("REQUEST_TIMEOUT", "12")))
+PRIMARY_FEED_TIMEOUT = max(1, int(os.getenv("TFNSW_PRIMARY_TIMEOUT", "6")))
+TFNSW_PRIMARY_URLS = [
+    value.strip() for value in os.getenv(
+        "TFNSW_PRIMARY_URLS",
+        ",".join(filter(None, [
+            FEED_URL,
+            "https://api.transport.nsw.gov.au/v2/gtfs/realtime/sydneytrains",
+            "https://api.transport.nsw.gov.au/v2/gtfs/realtime/nswtrains",
+        ]))
+    ).split(",") if value.strip()
+]
+if FEED_URL and FEED_URL not in TFNSW_PRIMARY_URLS:
+    TFNSW_PRIMARY_URLS.insert(0, FEED_URL)
+BACKUP_API_KEY = os.getenv("TFNSW_BACKUP_API_KEY", "").strip()
+BACKUP_TRIP_PLANNER_URL = os.getenv(
+    "TFNSW_BACKUP_TRIP_PLANNER_URL",
+    "https://api.transport.nsw.gov.au/v1/tp/departure_mon"
+).strip()
+BACKUP_STOP_ID = os.getenv("TFNSW_BACKUP_STOP_ID", "").strip()
+FALLBACK_TRACKER_URL = os.getenv("FALLBACK_TRACKER_URL", "").strip()
+BACKUP_TIMEOUT = 6
+FALLBACK_TIMEOUT = 6
 
 SCHEDULE_URL = "https://api.transport.nsw.gov.au/v1/gtfs/schedule/sydneytrains"
 LOCAL_TIMEZONE = ZoneInfo("Australia/Sydney")
@@ -58,6 +83,21 @@ UPCOMING_ALERT_WINDOW = 72 * 3600
 APP_VERSION = "0.7.0-alpha"
 BASE_DIR = Path(__file__).resolve().parent
 ANALYTICS_DB = Path(os.getenv("ANALYTICS_DB", BASE_DIR / "data" / "analytics.db"))
+HISTORY_DB = Path(os.getenv("HISTORY_DB", BASE_DIR / "data" / "history.db"))
+HISTORY_RETENTION_SECONDS = 7 * 24 * 3600
+HISTORY_SAMPLE_SECONDS = 60
+STALE_AFTER_SECONDS = 120
+VEHICLE_CACHE_SECONDS = max(30, int(os.getenv("VEHICLE_CACHE_SECONDS", "1800")))
+SPOTS_PER_IP_PER_DAY = max(1, int(os.getenv("SPOTS_PER_IP_PER_DAY", "20")))
+SYNC_TOKEN_MIN_LENGTH = 32
+SYNC_MAX_BYTES = 256 * 1024
+SYNC_DB = Path(os.getenv("SYNC_DB", BASE_DIR / "data" / "sync.db"))
+LEVEL_CROSSINGS_GEOJSON = Path(os.getenv(
+    "LEVEL_CROSSINGS_GEOJSON", BASE_DIR / "data" / "level_crossings.geojson"
+))
+STATION_AMENITIES_JSON = Path(os.getenv(
+    "STATION_AMENITIES_JSON", BASE_DIR / "data" / "station_amenities.json"
+))
 
 # Heritage / rare-event submissions.
 EVENTS_DB = Path(os.getenv("EVENTS_DB", BASE_DIR / "data" / "events.db"))
@@ -112,16 +152,121 @@ _last_result = {
     "vehicles": [],
     "status": "demo",
     "message": "Showing sample vehicles.",
-    "updated_at": None
+    "updated_at": None,
+    "active_source": "demo"
 }
 _last_fetch = 0
+_vehicle_fetch_lock = threading.Lock()
+_vehicle_last_seen = {}
+_spot_submission_times = defaultdict(list)
+_sync_request_times = defaultdict(list)
+_sync_rate_lock = threading.Lock()
 
 
-def _headers():
+def _headers(api_key=None):
     headers = {"User-Agent": f"OpenRailsNSW/{APP_VERSION}"}
-    if API_KEY:
-        headers[API_KEY_HEADER] = f"{API_KEY_PREFIX}{API_KEY}"
+    key = API_KEY if api_key is None else api_key
+    if key:
+        headers[API_KEY_HEADER] = f"{API_KEY_PREFIX}{key}"
     return headers
+
+
+def _history_connect():
+    HISTORY_DB.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(HISTORY_DB, timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=10000")
+    return conn
+
+
+def _ensure_history():
+    with _history_connect() as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS vehicle_history (
+                id INTEGER PRIMARY KEY,
+                seen_at INTEGER NOT NULL,
+                run_number TEXT,
+                vehicle_id TEXT NOT NULL,
+                station_id TEXT,
+                latitude REAL NOT NULL,
+                longitude REAL NOT NULL,
+                payload TEXT NOT NULL
+            )
+        """)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS history_run_time "
+            "ON vehicle_history(run_number, seen_at)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS history_time "
+            "ON vehicle_history(seen_at)"
+        )
+        conn.execute("""
+            DELETE FROM vehicle_history WHERE seen_at < ?
+        """, (int(time.time()) - HISTORY_RETENTION_SECONDS,))
+
+
+def _sync_connect():
+    SYNC_DB.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(SYNC_DB, timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=10000")
+    return conn
+
+
+def _ensure_sync():
+    with _sync_connect() as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS sync_profiles (
+                token_hash TEXT PRIMARY KEY,
+                data TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS railfan_spots (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                latitude REAL NOT NULL,
+                longitude REAL NOT NULL,
+                notes TEXT NOT NULL DEFAULT '',
+                direction TEXT,
+                photo_url TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+        """)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS spots_updated ON railfan_spots(updated_at)"
+        )
+
+
+def _token_from_request():
+    authorization = request.headers.get("Authorization", "")
+    if authorization.lower().startswith("bearer "):
+        return authorization[7:].strip()
+    body = request.get_json(silent=True) or {}
+    return str(body.get("token") or request.headers.get("X-Sync-Token", "")).strip()
+
+
+def _sync_token_hash(token):
+    if len(token) < SYNC_TOKEN_MIN_LENGTH or len(token) > 256:
+        return None
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _rate_limit(bucket, key, max_hits, window_seconds):
+    now = time.time()
+    with _sync_rate_lock:
+        hits = [stamp for stamp in bucket[key] if now - stamp < window_seconds]
+        if len(hits) >= max_hits:
+            bucket[key] = hits
+            return False
+        hits.append(now)
+        bucket[key] = hits
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -738,16 +883,17 @@ def _trip_stop_points(trip_id, limit=900):
 # Live vehicles
 # ---------------------------------------------------------------------------
 
-def fetch_live_vehicles():
-    if not FEED_URL:
+def fetch_live_vehicles(feed_url=None, api_key=None, timeout=None):
+    feed_url = feed_url or FEED_URL
+    if not feed_url:
         raise RuntimeError("No vehicle positions URL configured.")
 
     from google.transit import gtfs_realtime_pb2
 
     response = requests.get(
-        FEED_URL,
-        headers=_headers(),
-        timeout=REQUEST_TIMEOUT
+        feed_url,
+        headers=_headers(api_key),
+        timeout=timeout or REQUEST_TIMEOUT
     )
     response.raise_for_status()
 
@@ -838,6 +984,413 @@ def fetch_live_vehicles():
     return vehicles
 
 
+def _haversine_metres(lat1, lon1, lat2, lon2):
+    radius = 6_371_000
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    delta_phi = math.radians(lat2 - lat1)
+    delta_lambda = math.radians(lon2 - lon1)
+    value = (
+        math.sin(delta_phi / 2) ** 2
+        + math.cos(phi1) * math.cos(phi2) * math.sin(delta_lambda / 2) ** 2
+    )
+    return radius * 2 * math.atan2(math.sqrt(value), math.sqrt(max(0, 1 - value)))
+
+
+def _is_freight_vehicle(vehicle):
+    run = str(vehicle.get("run_number") or "").upper().strip()
+    route = str(vehicle.get("route_id") or "").upper().strip()
+    corridor = str(vehicle.get("route_name") or "").upper()
+    freight_code = bool(re.fullmatch(r"(?:[0-9][A-Z]{2}[0-9]|[0-9]{4})", run))
+    freight_route = any(word in route or word in corridor for word in (
+        "FREIGHT", "GOODS", "PORTBOTANY", "ENFIELD", "FMC"
+    ))
+    return not route or freight_code or freight_route
+
+
+def _timeout_reason(vehicle, stale_seconds):
+    if stale_seconds <= STALE_AFTER_SECONDS:
+        return None
+    category = str(vehicle.get("vehicle_category_id") or "").lower()
+    set_name = str(vehicle.get("set_name") or "").lower()
+    if "steam" in category or "steam" in set_name:
+        return "Steam water stop"
+    if vehicle.get("is_freight"):
+        return "Signal blackspot / Freight corridor"
+    return "No recent telemetry"
+
+
+def _predicted_passes(vehicle, now):
+    trip_id = vehicle.get("trip_id")
+    schedule = trip_schedules.get(trip_id)
+    stop_ids, arrivals, departures = schedule or ([], [], [])
+
+    latitude = _to_float(vehicle.get("latitude"))
+    longitude = _to_float(vehicle.get("longitude"))
+    if latitude is None or longitude is None:
+        return []
+
+    nearest_index = 0
+    nearest_distance = float("inf")
+    for index, stop_id in enumerate(stop_ids):
+        stop = stop_lookup.get(stop_id, {})
+        stop_lat = _to_float(stop.get("stop_lat"))
+        stop_lon = _to_float(stop.get("stop_lon"))
+        if stop_lat is None or stop_lon is None:
+            continue
+        distance = _haversine_metres(latitude, longitude, stop_lat, stop_lon)
+        if distance < nearest_distance:
+            nearest_distance, nearest_index = distance, index
+
+    speed_kmh = _to_float(vehicle.get("speed_kmh"))
+    if speed_kmh is None or speed_kmh < 5:
+        speed_kmh = 40
+    speed_mps = max(5, speed_kmh / 3.6)
+    elapsed_distance = 0
+    previous_lat, previous_lon = latitude, longitude
+    result = []
+
+    for index in range(nearest_index, min(len(stop_ids), nearest_index + 6)):
+        stop_id = stop_ids[index]
+        stop = stop_lookup.get(stop_id, {})
+        station_id = stop_to_station.get(stop_id)
+        station = station_lookup.get(station_id) if station_id else None
+        stop_lat = _to_float(stop.get("stop_lat"))
+        stop_lon = _to_float(stop.get("stop_lon"))
+        if stop_lat is None or stop_lon is None:
+            continue
+        elapsed_distance += _haversine_metres(
+            previous_lat, previous_lon, stop_lat, stop_lon
+        )
+        previous_lat, previous_lon = stop_lat, stop_lon
+        eta = max(0, int(elapsed_distance / speed_mps))
+        platform = platform_labels.get(stop_id)
+        result.append({
+            "station_id": station_id,
+            "name": station["name"] if station else (
+                stop.get("stop_name") or stop_id
+            ),
+            "platform": platform,
+            "predicted_at": datetime.fromtimestamp(
+                now + eta, timezone.utc
+            ).isoformat(),
+            "eta_seconds": eta,
+            "passing_side": None,
+            "estimate": "distance/speed; approximate",
+        })
+
+    bearing = _to_float(vehicle.get("bearing"))
+    if bearing is not None:
+        depots = (
+            ("Flemington Maintenance Centre", 151.072, -33.858),
+            ("Enfield Yard", 151.083, -33.889),
+            ("Auburn Maintenance Centre", 151.034, -33.849),
+            ("Mortdale Maintenance Centre", 151.072, -33.967),
+            ("Hornsby Maintenance Centre", 151.103, -33.704),
+            ("Eveleigh Railway Workshops", 151.195, -33.891),
+        )
+        for name, depot_lon, depot_lat in depots:
+            distance = _haversine_metres(latitude, longitude, depot_lat, depot_lon)
+            if distance > 30_000:
+                continue
+            y = math.sin(math.radians(depot_lon - longitude)) * math.cos(math.radians(depot_lat))
+            x = (
+                math.cos(math.radians(latitude)) * math.sin(math.radians(depot_lat))
+                - math.sin(math.radians(latitude)) * math.cos(math.radians(depot_lat))
+                * math.cos(math.radians(depot_lon - longitude))
+            )
+            target_bearing = (math.degrees(math.atan2(y, x)) + 360) % 360
+            angle_delta = abs((target_bearing - bearing + 180) % 360 - 180)
+            if angle_delta > 75:
+                continue
+            eta = int(distance / speed_mps)
+            result.append({
+                "station_id": None,
+                "name": name,
+                "platform": None,
+                "predicted_at": datetime.fromtimestamp(
+                    now + eta, timezone.utc
+                ).isoformat(),
+                "eta_seconds": eta,
+                "passing_side": None,
+                "estimate": "bearing and straight-line distance; approximate",
+                "kind": "maintenance_centre",
+            })
+    return result
+
+
+def _record_vehicle_history(vehicles, now):
+    _ensure_history()
+    with _history_connect() as conn:
+        for vehicle in vehicles:
+            vehicle_id = str(vehicle.get("id") or "")
+            run_number = str(vehicle.get("run_number") or "")
+            if not vehicle_id or vehicle.get("stale"):
+                continue
+            previous = conn.execute(
+                "SELECT seen_at FROM vehicle_history "
+                "WHERE vehicle_id=? ORDER BY seen_at DESC LIMIT 1",
+                (vehicle_id,)
+            ).fetchone()
+            if previous and now - previous["seen_at"] < HISTORY_SAMPLE_SECONDS:
+                continue
+            station_id = stop_to_station.get(vehicle.get("stop_id"))
+            conn.execute(
+                "INSERT INTO vehicle_history "
+                "(seen_at, run_number, vehicle_id, station_id, latitude, longitude, payload) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    now,
+                    run_number or None,
+                    vehicle_id,
+                    station_id,
+                    vehicle["latitude"],
+                    vehicle["longitude"],
+                    json.dumps(vehicle, separators=(",", ":"), ensure_ascii=False),
+                )
+            )
+        conn.execute(
+            "DELETE FROM vehicle_history WHERE seen_at < ?",
+            (now - HISTORY_RETENTION_SECONDS,)
+        )
+
+
+def _enrich_vehicle_data(vehicles, now):
+    global _vehicle_last_seen
+    current = {}
+    enriched = []
+    for vehicle in vehicles:
+        item = dict(vehicle)
+        key = str(item.get("run_number") or item.get("id") or "")
+        if not key:
+            continue
+        timestamp = int(_to_float(item.get("timestamp")) or now)
+        previous = _vehicle_last_seen.get(key)
+        speed = _to_float(item.get("speed"))
+        speed_kmh = speed * 3.6 if speed is not None and speed >= 0 else None
+        if speed_kmh is None and previous:
+            delta = timestamp - previous["timestamp"]
+            if 5 <= delta <= 600:
+                distance = _haversine_metres(
+                    previous["latitude"], previous["longitude"],
+                    item["latitude"], item["longitude"]
+                )
+                estimate = distance / delta * 3.6
+                if 0 <= estimate <= 300:
+                    speed_kmh = estimate
+        age_seconds = max(0, now - timestamp)
+        is_freight = _is_freight_vehicle(item)
+        item.update({
+            "speed_kmh": round(speed_kmh, 1) if speed_kmh is not None else None,
+            "speed_source": (
+                "gtfs-realtime" if speed is not None
+                else "position-delta" if speed_kmh is not None
+                else None
+            ),
+            "last_seen": datetime.fromtimestamp(timestamp, timezone.utc).isoformat(),
+            "stale_seconds": age_seconds,
+            "stale": age_seconds > STALE_AFTER_SECONDS,
+            "timeout_reason": None,
+            "is_freight": is_freight,
+            "category": "freight" if is_freight else "passenger",
+        })
+        item["timeout_reason"] = _timeout_reason(item, age_seconds)
+        item["predicted_passes"] = _predicted_passes(item, now)
+        current[key] = {
+            "timestamp": timestamp,
+            "latitude": item["latitude"],
+            "longitude": item["longitude"],
+            "vehicle": item,
+        }
+        enriched.append(item)
+
+    # Keep recently disappeared trains visible as stale rather than silently
+    # dropping them; remove them after the documented rolling-history window.
+    for key, previous in list(_vehicle_last_seen.items()):
+        if key in current:
+            continue
+        age = now - previous["timestamp"]
+        if age > VEHICLE_CACHE_SECONDS:
+            continue
+        item = dict(previous["vehicle"])
+        item["age_seconds"] = age
+        item["stale_seconds"] = age
+        item["stale"] = age > STALE_AFTER_SECONDS
+        item["timeout_reason"] = _timeout_reason(item, age)
+        item["predicted_passes"] = []
+        enriched.append(item)
+        current[key] = previous
+
+    _vehicle_last_seen = current
+    try:
+        _record_vehicle_history(enriched, now)
+    except Exception as exc:
+        print(f"Vehicle history unavailable: {exc}")
+    return enriched
+
+
+def _normalise_fallback_vehicles(payload, source):
+    if isinstance(payload, dict):
+        if payload.get("type") == "FeatureCollection":
+            candidates = []
+            for feature in payload.get("features", []):
+                if not isinstance(feature, dict):
+                    continue
+                geometry = feature.get("geometry") or {}
+                coordinates = geometry.get("coordinates") or []
+                properties = feature.get("properties") or {}
+                if geometry.get("type") == "Point" and len(coordinates) >= 2:
+                    candidates.append({
+                        **properties,
+                        "coordinates": coordinates,
+                    })
+        else:
+            candidates = payload.get("vehicles") or payload.get("trains")
+        if candidates is None:
+            candidates = (
+                payload.get("stopEvents") or payload.get("departureList")
+                or payload.get("data") or payload.get("results")
+            )
+        if isinstance(candidates, dict):
+            candidates = (
+                candidates.get("vehicles") or candidates.get("trains")
+                or candidates.get("stopEvents") or candidates.get("departureList") or []
+            )
+    else:
+        candidates = payload
+    if not isinstance(candidates, list):
+        return []
+
+    vehicles = []
+    for index, raw in enumerate(candidates):
+        if not isinstance(raw, dict):
+            continue
+        position = raw.get("position") if isinstance(raw.get("position"), dict) else {}
+        location = raw.get("location") if isinstance(raw.get("location"), dict) else {}
+        transportation = (
+            raw.get("transportation")
+            if isinstance(raw.get("transportation"), dict) else {}
+        )
+        product = transportation.get("product")
+        product = product if isinstance(product, dict) else {}
+        destination_data = raw.get("destination") if isinstance(raw.get("destination"), dict) else {}
+        coordinate = (
+            location.get("coord") or raw.get("coord")
+            or raw.get("coordinates") or []
+        )
+        if not isinstance(coordinate, (list, tuple)):
+            coordinate = []
+        latitude = _to_float(
+            raw.get("latitude", raw.get("lat",
+                position.get("latitude", position.get("lat",
+                    coordinate[1] if len(coordinate) > 1 else None))))
+        )
+        longitude = _to_float(
+            raw.get("longitude", raw.get("lon", raw.get("lng",
+                position.get("longitude", position.get("lon", position.get("lng",
+                    coordinate[0] if coordinate else None))))))
+        )
+        if latitude is None or longitude is None:
+            continue
+        if not -90 <= latitude <= 90 or not -180 <= longitude <= 180:
+            continue
+        route_id = raw.get("route_id") or raw.get("route") or product.get("class")
+        trip_id = (
+            raw.get("trip_id") or raw.get("run_id") or raw.get("id")
+            or transportation.get("id")
+        )
+        run_number = raw.get("run_number") or _run_number(str(trip_id or ""))
+        vehicle_id = (
+            raw.get("vehicle_id") or raw.get("id") or raw.get("label")
+            or transportation.get("id") or f"{source}-{index + 1}"
+        )
+        speed = _to_float(raw.get("speed"))
+        if speed is None:
+            speed_kmh = _to_float(raw.get("speed_kmh"))
+            speed = speed_kmh / 3.6 if speed_kmh is not None else None
+        timestamp = int(_to_float(raw.get("timestamp")) or time.time())
+        vehicles.append({
+            "id": str(vehicle_id),
+            "label": str(raw.get("label") or vehicle_id),
+            "latitude": latitude,
+            "longitude": longitude,
+            "bearing": _to_float(raw.get("bearing")),
+            "speed": speed,
+            "route_id": route_id,
+            "route_name": (
+                raw.get("route_name") or raw.get("route_short_name")
+                or transportation.get("name") or route_id
+            ),
+            "route_long_name": raw.get("route_long_name"),
+            "route_color": _hex_colour(str(raw.get("route_color") or "")),
+            "route_text_color": _hex_colour(str(raw.get("route_text_color") or "")),
+            "run_number": str(run_number or ""),
+            "destination": (
+                raw.get("destination") if isinstance(raw.get("destination"), str)
+                else destination_data.get("name") or raw.get("headsign")
+            ),
+            "trip_id": str(trip_id or ""),
+            "block_id": raw.get("block_id"),
+            "vehicle_category_id": raw.get("vehicle_category_id") or raw.get("category"),
+            "set_name": raw.get("set_name") or raw.get("vehicle_type"),
+            "carriages": raw.get("carriages"),
+            "start_date": raw.get("start_date"),
+            "current_stop_sequence": raw.get("current_stop_sequence"),
+            "stop_id": raw.get("stop_id"),
+            "stop_name": raw.get("stop_name"),
+            "timestamp": timestamp,
+            "age_seconds": max(0, int(time.time()) - timestamp),
+            "status": "fallback",
+            "source": source,
+            "location_approximate": source == "tfnsw-trip-planner",
+        })
+    return vehicles
+
+
+def _fetch_trip_planner_vehicles():
+    if not BACKUP_API_KEY:
+        raise RuntimeError("TFNSW_BACKUP_API_KEY is not configured.")
+    if not BACKUP_STOP_ID:
+        raise RuntimeError("TFNSW_BACKUP_STOP_ID is not configured.")
+    now = datetime.now(LOCAL_TIMEZONE)
+    response = requests.get(
+        BACKUP_TRIP_PLANNER_URL,
+        headers=_headers(BACKUP_API_KEY),
+        params={
+            "outputFormat": "rapidJSON",
+            "coordOutputFormat": "EPSG:4326",
+            "depArr": "dep",
+            "itdDate": now.strftime("%Y%m%d"),
+            "itdTime": now.strftime("%H%M"),
+            "name_dm": BACKUP_STOP_ID,
+            "type_dm": "stop",
+            "useRealtime": "1",
+        },
+        timeout=BACKUP_TIMEOUT,
+    )
+    response.raise_for_status()
+    return _normalise_fallback_vehicles(response.json(), "tfnsw-trip-planner")
+
+
+def _fetch_third_party_vehicles():
+    parsed = urlparse(FALLBACK_TRACKER_URL)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise RuntimeError("FALLBACK_TRACKER_URL must be an HTTPS URL.")
+    try:
+        addresses = socket.getaddrinfo(parsed.hostname, parsed.port or 443)
+        if any(not ipaddress.ip_address(row[4][0]).is_global for row in addresses):
+            raise RuntimeError("FALLBACK_TRACKER_URL resolves to a non-public address.")
+    except socket.gaierror as exc:
+        raise RuntimeError(f"Fallback tracker hostname could not be resolved: {exc}") from exc
+    response = requests.get(
+        FALLBACK_TRACKER_URL,
+        headers={"User-Agent": f"OpenRailsNSW/{APP_VERSION}", "Accept": "application/json"},
+        timeout=FALLBACK_TIMEOUT,
+        allow_redirects=False,
+    )
+    response.raise_for_status()
+    return _normalise_fallback_vehicles(response.json(), "third-party")
+
+
 def demo_vehicles():
     now = int(time.time())
     return [
@@ -886,34 +1439,71 @@ def get_vehicle_data(force=False):
     if not force and now - _last_fetch < REFRESH_SECONDS:
         return _last_result
 
-    _last_fetch = now
+    with _vehicle_fetch_lock:
+        now = time.time()
+        if not force and now - _last_fetch < REFRESH_SECONDS:
+            return _last_result
+        _last_fetch = now
 
-    if not FEED_URL:
-        _last_result = {
-            "vehicles": demo_vehicles(),
-            "status": "demo",
-            "message": "Demo mode: sample markers only.",
-            "updated_at": datetime.now(timezone.utc).isoformat()
-        }
-        return _last_result
+        if not API_KEY and not FEED_URL:
+            _last_result = {
+                "vehicles": demo_vehicles(),
+                "status": "demo",
+                "message": "Demo mode: sample markers only.",
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+                "active_source": "demo",
+            }
+            return _last_result
 
-    try:
-        vehicles = fetch_live_vehicles()
+        failures = []
+        vehicles = None
+        active_source = None
+        for url in dict.fromkeys(TFNSW_PRIMARY_URLS):
+            try:
+                vehicles = fetch_live_vehicles(
+                    feed_url=url,
+                    api_key=API_KEY or None,
+                    timeout=PRIMARY_FEED_TIMEOUT,
+                )
+                active_source = "tfnsw-gtfs-rt:" + (urlparse(url).path.rsplit("/", 1)[-1] or "primary")
+                break
+            except Exception as exc:
+                failures.append(f"Primary {urlparse(url).path.rsplit('/', 1)[-1]}: {exc}")
+
+        if vehicles is None and BACKUP_API_KEY:
+            try:
+                vehicles = _fetch_trip_planner_vehicles()
+                active_source = "tfnsw-trip-planner"
+            except Exception as exc:
+                failures.append(f"Trip Planner: {exc}")
+
+        if vehicles is None and FALLBACK_TRACKER_URL:
+            try:
+                vehicles = _fetch_third_party_vehicles()
+                active_source = "third-party"
+            except Exception as exc:
+                failures.append(f"Third-party tracker: {exc}")
+
+        if vehicles is None:
+            stale_vehicles = _enrich_vehicle_data([], int(time.time()))
+            _last_result = {
+                "vehicles": stale_vehicles,
+                "status": "error",
+                "message": "All vehicle sources failed. " + " | ".join(failures),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+                "active_source": None,
+            }
+            return _last_result
+
+        vehicles = _enrich_vehicle_data(vehicles, int(time.time()))
         _last_result = {
             "vehicles": vehicles,
-            "status": "live",
-            "message": f"Received {len(vehicles)} vehicle positions.",
-            "updated_at": datetime.now(timezone.utc).isoformat()
+            "status": "live" if active_source and active_source.startswith("tfnsw-gtfs-rt") else "fallback",
+            "message": f"Received {len(vehicles)} vehicle positions from {active_source}.",
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "active_source": active_source,
         }
-    except Exception as exc:
-        _last_result = {
-            "vehicles": [],
-            "status": "error",
-            "message": f"Feed error: {str(exc)}",
-            "updated_at": datetime.now(timezone.utc).isoformat()
-        }
-
-    return _last_result
+        return _last_result
 
 
 # ---------------------------------------------------------------------------
@@ -1422,6 +2012,106 @@ def _stations_unavailable():
         message = static_error or "Station data is still loading. Try again in a moment."
 
     return jsonify({"status": "loading", "message": message}), 503
+
+
+def _station_amenities(station_id):
+    if not STATION_AMENITIES_JSON.is_file():
+        return {}
+    try:
+        with STATION_AMENITIES_JSON.open(encoding="utf-8") as file:
+            data = json.load(file)
+        item = data.get(station_id, {}) if isinstance(data, dict) else {}
+        return item if isinstance(item, dict) else {}
+    except (OSError, ValueError) as exc:
+        print(f"Station amenities unavailable: {exc}")
+        return {}
+
+
+def _corridor_features():
+    features = []
+
+    def depot(name, longitude, latitude, width=0.0014, height=0.001):
+        features.append({
+            "type": "Feature",
+            "properties": {
+                "id": re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-"),
+                "name": name,
+                "kind": "maintenance_centre",
+                "approximate": True,
+            },
+            "geometry": {
+                "type": "Polygon",
+                "coordinates": [[
+                    [longitude - width, latitude - height],
+                    [longitude + width, latitude - height],
+                    [longitude + width, latitude + height],
+                    [longitude - width, latitude + height],
+                    [longitude - width, latitude - height],
+                ]],
+            },
+        })
+
+    depot("Flemington Maintenance Centre", 151.072, -33.858, 0.003, 0.002)
+    depot("Enfield Yard", 151.083, -33.889, 0.003, 0.002)
+    depot("Auburn Maintenance Centre", 151.034, -33.849, 0.002, 0.0015)
+    depot("Mortdale Maintenance Centre", 151.072, -33.967, 0.002, 0.0015)
+    depot("Hornsby Maintenance Centre", 151.103, -33.704, 0.002, 0.0015)
+    depot("Eveleigh Railway Workshops", 151.195, -33.891, 0.002, 0.0015)
+    features.append({
+        "type": "Feature",
+        "properties": {
+            "id": "fmc-enfield-sydenham-port-botany",
+            "name": "Approximate FMC – Enfield – Sydenham – Port Botany freight corridor",
+            "kind": "predicted_freight_route",
+            "approximate": True,
+            "style": "dashed",
+        },
+        "geometry": {
+            "type": "LineString",
+            "coordinates": [
+                [151.072, -33.858],
+                [151.083, -33.889],
+                [151.127, -33.91],
+                [151.167, -33.913],
+                [151.205, -33.95],
+            ],
+        },
+    })
+
+    if LEVEL_CROSSINGS_GEOJSON.is_file():
+        try:
+            with LEVEL_CROSSINGS_GEOJSON.open(encoding="utf-8") as file:
+                crossing_data = json.load(file)
+            if crossing_data.get("type") == "FeatureCollection":
+                for feature in crossing_data.get("features", []):
+                    if not isinstance(feature, dict):
+                        continue
+                    properties = feature.get("properties") or {}
+                    properties["kind"] = "level_crossing"
+                    feature["properties"] = properties
+                    features.append(feature)
+        except (OSError, ValueError, AttributeError) as exc:
+            print(f"Level crossing inventory unavailable: {exc}")
+
+    return features
+
+
+def _history_rows(sql, params, limit):
+    _ensure_history()
+    with _history_connect() as conn:
+        rows = conn.execute(
+            sql + " ORDER BY seen_at DESC LIMIT ?",
+            (*params, limit),
+        ).fetchall()
+    result = []
+    for row in reversed(rows):
+        try:
+            item = json.loads(row["payload"])
+        except (TypeError, ValueError):
+            continue
+        item["history_at"] = row["seen_at"]
+        result.append(item)
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -2493,7 +3183,9 @@ def status():
         "status": data["status"],
         "message": data["message"],
         "updated_at": data["updated_at"],
-        "feed_configured": bool(FEED_URL),
+        "active_source": data.get("active_source"),
+        "feed_configured": bool(FEED_URL or API_KEY),
+        "fallback_configured": bool(BACKUP_API_KEY or FALLBACK_TRACKER_URL),
         "stations_loaded": bool(station_lookup),
         "version": APP_VERSION,
         "refresh_seconds": REFRESH_SECONDS
@@ -3007,6 +3699,14 @@ def station_detail(station_id):
         if len(passing) >= PASSING_LIMIT:
             break
 
+    station_alerts = alerts_for_station(station, alerts_state["alerts"])
+    amenities = _station_amenities(station_id)
+    accessibility_metadata = amenities.get("accessibility")
+    if not isinstance(accessibility_metadata, dict):
+        accessibility_metadata = {}
+    amenity_list = amenities.get("amenities")
+    if not isinstance(amenity_list, dict):
+        amenity_list = {}
     return jsonify({
         "station": {
             "id": station["id"],
@@ -3015,11 +3715,26 @@ def station_detail(station_id):
             "longitude": station["longitude"],
             "accessible": station["wheelchair"],
             "platforms": station["platforms"],
+            "accessibility": {
+                "wheelchair": station["wheelchair"],
+                "platforms": station["platforms"],
+                **accessibility_metadata,
+            },
+            "amenities": amenity_list,
         },
         "lines": lines_for_station(station_id),
         "arrivals": arrivals,
         "passing": passing,
-        "alerts": alerts_for_station(station, alerts_state["alerts"]),
+        "alerts": station_alerts,
+        "trackwork": [
+            alert for alert in station_alerts
+            if any(word in " ".join(filter(None, [
+                alert.get("header"), alert.get("description")
+            ])).lower() for word in (
+                "trackwork", "track work", "track closure", "replacement bus",
+                "suspended", "no service", "altered service",
+            ))
+        ],
         "realtime": {
             "server_time": now,
             "arrivals_error": arrivals_state["error"],
@@ -3028,6 +3743,192 @@ def station_detail(station_id):
             "alerts_updated_at": alerts_state["updated_at"],
         },
     })
+
+
+@app.get("/api/corridors")
+def corridors():
+    response = jsonify({
+        "type": "FeatureCollection",
+        "features": _corridor_features(),
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "message": "Corridor geometry is approximate; crossing inventory is deployment supplied.",
+    })
+    response.headers["Cache-Control"] = "public, max-age=3600"
+    return response
+
+
+@app.get("/api/history/train/<run_number>")
+def train_history(run_number):
+    run_number = run_number.strip()[:32]
+    if not run_number:
+        return jsonify({"status": "invalid", "message": "A run number is required."}), 400
+    try:
+        limit = min(max(int(request.args.get("limit", 1000)), 1), 5000)
+    except ValueError:
+        limit = 1000
+    since = int(time.time()) - HISTORY_RETENTION_SECONDS
+    points = _history_rows(
+        "SELECT * FROM vehicle_history WHERE run_number=? AND seen_at>=?",
+        (run_number, since),
+        limit,
+    )
+    return jsonify({
+        "run_number": run_number,
+        "period_seconds": HISTORY_RETENTION_SECONDS,
+        "count": len(points),
+        "points": points,
+    })
+
+
+@app.get("/api/history/station/<station_id>")
+def station_history(station_id):
+    unavailable = _stations_unavailable()
+    if unavailable:
+        return unavailable
+    station = station_lookup.get(station_id)
+    if station is None:
+        return jsonify({
+            "status": "not_found",
+            "message": f"Unknown station '{station_id}'.",
+        }), 404
+    try:
+        limit = min(max(int(request.args.get("limit", 1000)), 1), 5000)
+    except ValueError:
+        limit = 1000
+    since = int(time.time()) - HISTORY_RETENTION_SECONDS
+    latitude = station.get("latitude")
+    longitude = station.get("longitude")
+    if latitude is None or longitude is None:
+        return jsonify({"station_id": station_id, "count": 0, "points": []})
+    points = _history_rows(
+        "SELECT * FROM vehicle_history WHERE seen_at>=? "
+        "AND latitude BETWEEN ? AND ? AND longitude BETWEEN ? AND ?",
+        (since, latitude - 0.02, latitude + 0.02, longitude - 0.025, longitude + 0.025),
+        limit,
+    )
+    points = [
+        point for point in points
+        if _haversine_metres(
+            latitude, longitude, point["latitude"], point["longitude"]
+        ) <= 2000
+    ]
+    return jsonify({
+        "station_id": station_id,
+        "period_seconds": HISTORY_RETENTION_SECONDS,
+        "count": len(points),
+        "points": points,
+    })
+
+
+@app.route("/api/spots", methods=["GET", "POST"])
+def spots():
+    _ensure_sync()
+    if request.method == "GET":
+        try:
+            limit = min(max(int(request.args.get("limit", 200)), 1), 500)
+        except ValueError:
+            limit = 200
+        with _sync_connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM railfan_spots ORDER BY updated_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return jsonify({
+            "count": len(rows),
+            "spots": [dict(row) for row in rows],
+        })
+
+    client = _client_ip()
+    if not _rate_limit(_spot_submission_times, client, SPOTS_PER_IP_PER_DAY, 86400):
+        return jsonify({"status": "rate_limited", "message": "Spot submission limit reached."}), 429
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"status": "invalid", "message": "Expected a JSON object."}), 400
+    name = str(body.get("name") or "").strip()
+    latitude = _to_float(body.get("latitude"))
+    longitude = _to_float(body.get("longitude"))
+    if not name or len(name) > 100:
+        return jsonify({"status": "invalid", "message": "Name must be 1–100 characters."}), 400
+    if latitude is None or longitude is None or not -90 <= latitude <= 90 or not -180 <= longitude <= 180:
+        return jsonify({"status": "invalid", "message": "Valid latitude and longitude are required."}), 400
+    notes = str(body.get("notes") or "").strip()
+    direction = str(body.get("direction") or "").strip()[:80] or None
+    photo_url = str(body.get("photo_url") or "").strip() or None
+    if len(notes) > 500:
+        return jsonify({"status": "invalid", "message": "Notes must be 500 characters or fewer."}), 400
+    if photo_url:
+        parsed = urlparse(photo_url)
+        if parsed.scheme != "https" or not parsed.hostname or len(photo_url) > 2048:
+            return jsonify({"status": "invalid", "message": "Photo URL must be a valid HTTPS URL."}), 400
+    now = int(time.time())
+    with _sync_connect() as conn:
+        cursor = conn.execute(
+            "INSERT INTO railfan_spots "
+            "(name, latitude, longitude, notes, direction, photo_url, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (name, latitude, longitude, notes, direction, photo_url, now, now),
+        )
+        row = conn.execute(
+            "SELECT * FROM railfan_spots WHERE id=?", (cursor.lastrowid,)
+        ).fetchone()
+    return jsonify({"spot": dict(row)}), 201
+
+
+@app.route("/api/sync", methods=["GET", "POST"])
+def sync_data():
+    token = _token_from_request()
+    token_hash = _sync_token_hash(token)
+    if token_hash is None:
+        return jsonify({
+            "status": "invalid_token",
+            "message": "Provide a private random sync token of at least 32 characters.",
+        }), 401
+    client = _client_ip()
+    if not _rate_limit(_sync_request_times, client, 60, 60):
+        return jsonify({"status": "rate_limited", "message": "Sync request limit reached."}), 429
+    _ensure_sync()
+    if request.method == "GET":
+        with _sync_connect() as conn:
+            row = conn.execute(
+                "SELECT data, updated_at FROM sync_profiles WHERE token_hash=?",
+                (token_hash,),
+            ).fetchone()
+        if row is None:
+            return jsonify({"status": "not_found", "message": "No synced profile exists yet."}), 404
+        return jsonify({
+            "data": json.loads(row["data"]),
+            "updated_at": row["updated_at"],
+        })
+
+    if request.content_length and request.content_length > SYNC_MAX_BYTES:
+        return jsonify({"status": "too_large", "message": "Sync data exceeds 256 KiB."}), 413
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"status": "invalid", "message": "Expected a JSON object."}), 400
+    payload = body.get("data", {key: value for key, value in body.items() if key != "token"})
+    allowed = {
+        "favourite_sets", "bookmarked_stations", "bookmarked_spots",
+        "spots", "theme_settings",
+    }
+    if not isinstance(payload, dict) or set(payload) - allowed:
+        return jsonify({
+            "status": "invalid",
+            "message": (
+                "Sync data may contain only favourite_sets, bookmarked_stations, "
+                "bookmarked_spots, spots, and theme_settings."
+            ),
+        }), 400
+    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    if len(encoded.encode("utf-8")) > SYNC_MAX_BYTES:
+        return jsonify({"status": "too_large", "message": "Sync data exceeds 256 KiB."}), 413
+    now = int(time.time())
+    with _sync_connect() as conn:
+        conn.execute(
+            "INSERT INTO sync_profiles (token_hash, data, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(token_hash) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at",
+            (token_hash, encoded, now),
+        )
+    return jsonify({"status": "ok", "updated_at": now}), 200
 
 
 @app.get("/api/info")

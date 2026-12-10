@@ -19,6 +19,7 @@ Returns current train positions and associated timetable information.
   "message": "Received 199 vehicle positions.",
   "refresh_seconds": 15,
   "status": "live",
+  "active_source": "tfnsw-gtfs-rt:sydneytrains",
   "updated_at": "2026-12-05T00:15:07+00:00",
   "vehicles": []
 }
@@ -63,6 +64,32 @@ Vehicle records may include:
 | stop_name | Current or next stop name |
 | timestamp | Epoch seconds when the position was reported |
 | age_seconds | Seconds since the position was reported |
+| speed_kmh | Speed converted from GTFS-RT `speed` or estimated from successive positions |
+| speed_source | `gtfs-realtime`, `position-delta` or null |
+| is_freight | Whether the service is identified as freight/unscheduled |
+| category | `freight` or `passenger` |
+| stale | True when the last position is older than 120 seconds |
+| stale_seconds | Seconds since the last position timestamp |
+| timeout_reason | Inferred reason for an old ping; never an operational guarantee |
+| last_seen | Last position time as an ISO timestamp |
+| predicted_passes | Approximate next timetable stations and estimated times, when static GTFS is loaded |
+| location_approximate | True when a fallback source supplied a stop coordinate rather than GPS |
+
+`active_source` is `tfnsw-gtfs-rt:<feed>`, `tfnsw-trip-planner`,
+`third-party`, `demo` or null. Existing vehicle keys remain unchanged. The source
+order is primary TfNSW GTFS-RT, optional TfNSW Trip Planner, then optional
+third-party JSON. A successful response from an earlier tier is not replaced by
+a later tier. Each primary feed uses a six-second timeout by default
+(`TFNSW_PRIMARY_TIMEOUT`); Trip Planner and third-party requests also time out
+after six seconds. Trip Planner data is a departure-board fallback, not live GPS; if
+it returns a stop coordinate, the vehicle is marked `location_approximate`.
+Freight detection is heuristic and may misclassify unusual non-revenue trips.
+
+Predicted station pass times are estimates using timetable geometry and reported
+speed, or a conservative default speed when unavailable. Nearby maintenance
+centres may also be included when a bearing is available; these estimates use
+straight-line distance and bearing, and do not claim a route, passing side or
+track.
 
 Some fields may be unavailable.
 
@@ -119,6 +146,9 @@ Optional query parameter: `limit` (1-60, default 20) caps the number of upcoming
 | passing | Rare and non-revenue trains (XPT, Xplorer, empty trains, engineering vehicles) that run through without stopping (see below) |
 | alerts | Current and upcoming alerts (see below) |
 | realtime | `server_time`, `arrivals_updated_at`, `alerts_updated_at`, and `arrivals_error` / `alerts_error` if a feed is failing |
+| station.amenities | Optional amenities from `STATION_AMENITIES_JSON`; empty when no local dataset is configured |
+| station.accessibility | Wheelchair/platform accessibility and optional local accessibility metadata |
+| trackwork | Subset of station alerts whose text indicates track work or altered service |
 
 Each **arrival** has: `trip_id`, `vehicle_id`, `route_id`, `route_name`, `route_long_name`, `route_color`,
 `route_text_color`, `destination`, `platform`, `time` (epoch seconds), `due_seconds`,
@@ -306,6 +336,61 @@ Errors return `ok: false` with a short `message`, and `429` when the client is r
 - Vehicle positions come from Transport for NSW.
 - Station arrivals refresh every 20 seconds and alerts every 60 seconds.
 - Timetable information comes from static GTFS data, reloaded once a day.
+
+## Corridors, history, spots and sync
+
+### `GET /api/corridors`
+
+Returns a GeoJSON `FeatureCollection` for approximate maintenance-centre areas
+and the FMC–Enfield–Sydenham–Port Botany freight corridor. These polygons and
+route coordinates are illustrative, not surveyed track geometry. To provide
+level-crossing points, configure `LEVEL_CROSSINGS_GEOJSON` with a
+`FeatureCollection`; each crossing feature should use a Point geometry and may
+include `id`, `name`, `track` and other display properties. The response labels
+crossing features with `kind: "level_crossing"`.
+
+### `GET /api/history/train/<run_number>` and `GET /api/history/station/<id>`
+
+Returns up to seven days of sampled vehicle positions. Vehicle history is stored
+in SQLite at `HISTORY_DB` (default `data/history.db`) with one sample per vehicle
+per minute. Train history accepts `limit` (1–5000, default 1000). Station history
+returns positions within approximately two kilometres of a known station and
+accepts the same limit.
+
+### `GET /api/spots` and `POST /api/spots`
+
+Lists community railfan spots or submits one. POST JSON:
+
+```json
+{
+  "name": "Example viewpoint",
+  "latitude": -33.87,
+  "longitude": 151.20,
+  "notes": "Public viewing area",
+  "direction": "northbound",
+  "photo_url": "https://example.org/photo.jpg"
+}
+```
+
+`name` is required. Coordinates must be valid; notes are limited to 500
+characters; photos must use HTTPS. Submissions are rate-limited per client IP.
+Store the database outside the web root and treat submitted notes/photo links as
+untrusted community content.
+
+### `GET /api/sync` and `POST /api/sync`
+
+Stores per-user preferences in SQLite (`SYNC_DB`, default `data/sync.db`).
+Authenticate with a private random token of at least 32 characters in
+`Authorization: Bearer <token>` or `X-Sync-Token`; POST may also include `token`
+in JSON. The server stores only a SHA-256 token hash. Use HTTPS and do not use a
+human PIN as the bearer secret.
+
+POST body may contain `data` with only these top-level keys:
+`favourite_sets`, `bookmarked_stations`, `bookmarked_spots`, `spots`, and
+`theme_settings`.
+The data limit is 256 KiB. GET returns the stored profile for that token; a
+previously unused token receives `404` until its first POST. Sync is opt-in and
+the app should generate/store a random token locally.
 
 ## Project
 

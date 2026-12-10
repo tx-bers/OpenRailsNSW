@@ -5,17 +5,29 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-// Read the Transport for NSW key from the project's local.properties file.
-// That file is excluded from source control and must never be shared publicly.
 val localProperties = Properties().apply {
     val localFile = rootProject.file("local.properties")
     if (localFile.exists()) {
         localFile.inputStream().use { load(it) }
     }
 }
-val tfnswApiKey = localProperties.getProperty("TFNSW_API_KEY", "")
+val apiBaseUrl = localProperties.getProperty(
+    "OPENRAILS_API_BASE_URL",
+    "https://krsrv.tail416182.ts.net"
+).trim().trimEnd('/')
     .replace("\\", "\\\\")
     .replace("\"", "\\\"")
+val androidVersionCode = providers.environmentVariable("ANDROID_VERSION_CODE")
+    .orNull
+    ?.toIntOrNull()
+    ?: 1
+val androidVersionName = providers.environmentVariable("ANDROID_VERSION_NAME")
+    .orElse("0.2.0")
+    .get()
+val releaseStoreFile = providers.environmentVariable("ANDROID_KEYSTORE_PATH").orNull
+val releaseStorePassword = providers.environmentVariable("ANDROID_KEYSTORE_PASSWORD").orNull
+val releaseKeyAlias = providers.environmentVariable("ANDROID_KEY_ALIAS").orNull
+val releaseKeyPassword = providers.environmentVariable("ANDROID_KEY_PASSWORD").orNull
 
 android {
     namespace = "com.opencityrail"
@@ -25,10 +37,26 @@ android {
         applicationId = "com.opencityrail"
         minSdk = 23
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = androidVersionCode
+        versionName = androidVersionName
 
-        buildConfigField("String", "TFNSW_API_KEY", "\"$tfnswApiKey\"")
+        buildConfigField("String", "OPENRAILS_API_BASE_URL", "\"$apiBaseUrl\"")
+    }
+
+    signingConfigs {
+        create("release") {
+            storeFile = releaseStoreFile?.let { file(it) }
+            storePassword = releaseStorePassword
+            keyAlias = releaseKeyAlias
+            keyPassword = releaseKeyPassword
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig = signingConfigs.getByName("release")
+            isMinifyEnabled = false
+        }
     }
 
     buildFeatures {
@@ -47,6 +75,9 @@ android {
 
 dependencies {
     implementation("org.maplibre.gl:android-sdk:13.6.1")
-    implementation("org.mobilitydata:gtfs-realtime-bindings:0.0.8")
+    implementation("com.squareup.retrofit2:retrofit:2.11.0")
+    implementation("com.squareup.retrofit2:converter-moshi:2.11.0")
+    implementation("com.squareup.moshi:moshi-kotlin:1.15.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
 }

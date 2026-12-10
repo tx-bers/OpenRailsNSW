@@ -11,7 +11,7 @@
 
 **An independent live Sydney rail network tracking project.**
 
-OpenRailsNSW is a web-based railway tracking platform that displays live Sydney Trains vehicle positions on an interactive map. 
+OpenRailsNSW is a railway tracking platform with a live web map and a native Android app for Sydney Trains vehicle positions.
 
 🌐 **Live website:** https://krsrv.tail416182.ts.net/
 
@@ -34,6 +34,7 @@ OpenRailsNSW is a web-based railway tracking platform that displays live Sydney 
 - Dark/light themes, accent colours and banner preferences saved per device
 - Settings page with bring-your-own AI provider and UX theme choices
 - Public API for accessing vehicle data, events and site statistics
+- Native Android app with a MapLibre map, searchable train list and service details ([Android setup](OpenRailsNSW/README.md))
 
 support? want to help? come to our discord: https://discord.gg/NsRDu8BF
 
@@ -73,7 +74,7 @@ See [CHANGELOG.md](CHANGELOG.md) for the full release history.
 - ☑️Add tracking api for base map
 	- using tfnsw api or other third party to display trains on the map.
 - 🔶️Station info
-	- More station info will be added like the amenities at the station, 
+	- Station details include arrivals, lines, accessibility, optional amenities, and active trackwork alerts; amenity coverage depends on the configured dataset.
 - ☑️Fleets
 	- Main fleets were added, unknown runs will attempt to pull from other sources.
 - ☑️Car count
@@ -84,44 +85,42 @@ See [CHANGELOG.md](CHANGELOG.md) for the full release history.
 - 🔶️Pull rare trains from various sources
 	- Rare trains will be pulled from various sources (discord, facebook, etc.)
 	- started: links can be submitted from Telegram and summarised by AI.
-- ❎️Add selection for "favourite train sets" in a banner
-	- You can choose your favourite sets(example xpt) it will then show a push notification or similar to when it is running/runs past your book marked stations or spots
-- ❔️Add freight trains
-	- add freight trains from either facebook groups or other third party sources, may be unreliable.
-- ❎️Add maintenance center areas
-	- Main areas where trains get maintained/stored will glow on the map, can be toggled 
-- ❎️Add level crossings
-	- Add most level crossings on the network, you can press a level crossing and it will show approximate time a train will pass.
-- ❔️Add Predicted routes for some runs (example from fmc to enfield to Sydenham and exiting)
-	- Using gpx tracks or similar, a line will be generated in areas where tracking might not be available(entering and exiting freight networks, this may be un reliable)
-- ❔️Add different map styles
-	- Add different map styles for osm.
-- ❌️Mobile app
-	-  the plans for a mobile app have been delayed, while we focus on the website. An app may be available in the future, contributions are welcome.
-- ❎️Train speeds
-	- train speeds will be added by tfnsw trackers, or using math between pings.
+- 🔶️Add selection for "favourite train sets" in a banner
+	- Android lets users select favourite sets and shows an in-app banner plus optional local notifications while the app is active. It does not notify in the background.
+- 🔶️Add freight trains
+	- Freight classification is heuristic and the optional third-party tracker can provide positions; completeness depends on configured feeds.
+- 🔶️Add maintenance center areas
+	- Toggleable depot overlays are available, but bundled depot polygons are approximate illustrations.
+- 🔶️Add level crossings
+	- The map supports tappable crossing markers and approximate nearest-train ETAs when `LEVEL_CROSSINGS_GEOJSON` supplies an inventory; no authoritative inventory is bundled.
+- 🔶️Add Predicted routes for some runs (example from fmc to enfield to Sydenham and exiting)
+	- A dashed illustrative FMC–Enfield–Sydenham–Port Botany route is available; it is not surveyed track geometry.
+- ☑️Add different map styles
+	- Android offers OSM Standard, Light, Dark, and Railway infrastructure styles/overlays.
+- 🔶️Mobile app
+	- A native Android MVP is available in [`OpenRailsNSW/`](OpenRailsNSW/README.md); contributions and testing on real devices are welcome.
+- ☑️Train speeds
+	- Uses GTFS-Realtime speed when available, otherwise estimates speed between successive positions.
 - 🔶️Predicted times
 	- trains that dont show time passing stations will use math to display an approximate time it passes stations, level crossings or custom spots
-- ❎️custom markers around rail corridors
-	- add a way to add custom spots (view points or others), it will show on the map and you can configure it (photos, coordinates, passing times, directions, and you can choose to upload it to the server for others to see.
-- 🔶️Track work info
-	- pull info from tfnsw feeds. It may be unreliable.
-- ❎️Aproxximate from stations /  in stations or depots
-	- trains you are on will show times when it passes areas like fmc, what side, and other info.
-- ❔️Tracking time out counter, reasons
-	- some trains might not ping for more than 2 minutes, (example, pull what train it is, like a steam train collecting water, it will then try pull from a source, if not then ai will try to generate, you may need to input your own api key for this.)
+- 🔶️custom markers around rail corridors
+	- Long-press to submit community viewpoints with coordinates, notes, direction and an optional photo URL; submissions are public and rate-limited.
+- ☑️Track work info
+	- Station details include matching active TfNSW alerts and a trackwork subset.
+- 🔶️Aproxximate from stations /  in stations or depots
+	- Station and nearby depot pass times are approximate estimates; passing side/track is not inferred.
+- 🔶️Tracking time out counter, reasons
+	- Stale trains show elapsed time and a heuristic reason; there is no AI-generated diagnosis.
 - ☑️Ui theming
 	- add custom themes to the app (material 3, liquid glass, custom themes or colors,
 	- started: dark/light themes, four accent colours and reduced-motion options. The UX theme picker lists Standard plus CityRail and Material 3 as coming soon.
-- ❎️Run history
-	- show up to about a week of history, with a playback time line for some trains. Show  up to a week of trains passing a station
+- 🔶️Run history
+	- SQLite stores one position per vehicle per minute for seven days; Android provides a basic run playback slider. Station history is API-only.
 - ☑️Add heritage events
 	- show up coming heritage events in a banner, and include times available inside of the stations.
 	- done: scrolling banner, AI summary popup with a More info link, and Telegram submissions.
- - ❔️add cloud sync
- 	- add a method for cloud sync (google account, email register). this can be used for syncing fav sets, fav locations, themes, other settings.
-  - 
-[  ] 
+- 🔶️add cloud sync
+	- Opt-in token-based sync stores favourite sets, bookmarked stations, spots and theme settings; it is not tied to Google accounts or email.
 
 
 
@@ -130,6 +129,7 @@ See [CHANGELOG.md](CHANGELOG.md) for the full release history.
 - The timetable may take a few seconds to load when the service starts
 - Some non-revenue trips have no realtime tracking updates and may not appear.
 - For now, some rails, or trains may not track. Because its either private, no tracking onboard or in the rail area
+- The Android app requires a deployment with the new API routes for overlays, stations, history, spots and sync. Crossing/amenity data is optional and is not bundled.
 
 ## Technology
 
@@ -139,6 +139,7 @@ See [CHANGELOG.md](CHANGELOG.md) for the full release history.
 - SQLite (visitor analytics and heritage events)
 - JavaScript
 - Leaflet
+- Kotlin and MapLibre Native (Android)
 - OpenStreetMap
 - Transport for NSW GTFS Realtime
 - Ollama, with optional Gemini/Groq/OpenRouter fallback, for event summaries
@@ -153,6 +154,11 @@ OpenRailsNSW provides several endpoints:
 | `/api/status` | Feed status and current version |
 | `/api/stations` | List of stations |
 | `/api/stations/<id>` | Station info, upcoming trains and alerts |
+| `/api/corridors` | Approximate depot and freight-corridor GeoJSON overlays |
+| `/api/history/train/<run>` | Seven-day sampled run history |
+| `/api/history/station/<id>` | Seven-day sampled positions near a station |
+| `/api/spots` | List or submit community railfan spots |
+| `/api/sync` | Opt-in token-based preference sync |
 | `/api/stats` | Website visitors, views and today's totals |
 | `/api/stats/badge` | shields.io badge data for the visitor counter |
 | `/api/events` | Published heritage and rare events for the banner |
