@@ -2131,6 +2131,7 @@ html[data-theme="light"] .popup-kind.kind-crossing { border-color: #5eb7cc; colo
   font-size: 12px;
   backdrop-filter: blur(8px);
 }
+.map-style-panel.collapsed { display: none; }
 .style-panel-head {
   appearance: none;
   display: flex;

@@ -3,6 +3,16 @@
 All notable changes to **OpenRailsNSW** are recorded here. The project is in alpha, so
 versions use the `0.x.y-alpha` format and may include breaking changes.
 
+## [0.9.9-alpha] - 23 December 2026
+
+### Changed
+
+- **Cleaner map with presets hidden**: the Infrastructure presets popup now starts hidden at
+  the top of the map on every screen size instead of taking over the top-left of the map on
+  desktop. Click the active **Infrastructure**, **Operator** or **Line colours** mode tab to
+  show or hide its options panel; switching modes opens the matching panel. Presets, operator
+  toggles and route toggles work as before.
+
 ## [0.9.8-alpha] - 23 December 2026
 
 ### Added

@@ -90,7 +90,7 @@ const mapModeState = {
   lineLayers: new Map(),
   hiddenLines: new Set(),
   hiddenOperators: new Set(),
-  stylePanelCollapsed: null,
+  stylePanelCollapsed: true,
   aboutTab: 'about'
 };
 
@@ -1219,13 +1219,25 @@ function renderStylePanel() {
   const panel = $('mapStylePanel');
   if (!panel) return;
   if (mapModeState.stylePanelCollapsed == null) {
-    mapModeState.stylePanelCollapsed = window.matchMedia('(max-width: 760px)').matches;
+    mapModeState.stylePanelCollapsed = true;
   }
   const collapsed = !!mapModeState.stylePanelCollapsed;
   const mode = mapModeState.mode;
   const title = mode === 'infrastructure'
     ? 'Infrastructure presets'
     : mode === 'operator' ? 'Operator' : 'Routes';
+  panel.classList.toggle('collapsed', collapsed);
+  document.querySelectorAll('.map-mode-btn').forEach(button => {
+    if (button.dataset.mapMode !== mode) {
+      button.removeAttribute('aria-expanded');
+      button.removeAttribute('aria-controls');
+      button.removeAttribute('title');
+      return;
+    }
+    button.setAttribute('aria-controls', 'mapStylePanel');
+    button.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    button.title = `${collapsed ? 'Show' : 'Hide'} ${title.toLowerCase()}`;
+  });
 
   let body = '';
   if (mode === 'infrastructure') {
@@ -1515,8 +1527,9 @@ const MAP_ABOUT_CONTENT = {
     <p>The default background is OpenStreetMap Carto, with OpenRailwayMap railway tiles overlaid in
        a separate pane. Map settings can hide either layer, switch the background to NSW DCS
        satellite imagery (SIX Maps) or custom XYZ tiles, and toggle live trains, station areas,
-       maintenance centres and level crossings (None, On line or All). Infrastructure presets
-       switch between standard, max speed, signals, electrification and gauge views.</p>
+       maintenance centres and level crossings (None, On line or All). Infrastructure presets,
+       shown by clicking the active map mode tab, switch between standard, max speed, signals,
+       electrification and gauge views.</p>
     <p>Stations glow as amber capsules aligned with the tracks: click one for an OpenRailwayMap-style
        station card with OSM ID links, photo, tags and route relations, then click the station name
        for live trains in the full station panel. Level crossings on railway lines show by default;
@@ -1527,7 +1540,7 @@ const MAP_ABOUT_CONTENT = {
       <div><span>Live positions</span><strong>Transport for NSW GTFS Realtime</strong></div>
       <div><span>Base map</span><strong>OSM Carto · OpenRailwayMap · NSW DCS</strong></div>
       <div><span>Station metadata</span><strong>OpenStreetMap · Wikipedia · Wikidata</strong></div>
-      <div><span>Version</span><strong>0.9.8-alpha</strong></div>
+      <div><span>Version</span><strong>0.9.9-alpha</strong></div>
     </div>
     <div class="map-about-links">
       <a href="/timetable">Network timetable ↗</a>
@@ -1539,6 +1552,13 @@ const MAP_ABOUT_CONTENT = {
   news: `
     <h2 id="mapAboutHeading">News</h2>
     <div class="map-about-news">
+      <article class="map-about-news-item">
+        <span class="map-about-version">v0.9.9-alpha</span>
+        <strong>Cleaner map: presets hidden by default</strong>
+        <p>The Infrastructure presets popup now starts hidden at the top of the map on every
+           screen size. Click the active Infrastructure, Operator or Line colours mode tab to
+           show or hide its options panel; switching modes opens the matching panel.</p>
+      </article>
       <article class="map-about-news-item">
         <span class="map-about-version">v0.9.8-alpha</span>
         <strong>Refresh button rate limit</strong>
@@ -1631,7 +1651,17 @@ function setAboutModal(open, tab) {
 
 function initMapModes() {
   document.querySelectorAll('.map-mode-btn').forEach(button => {
-    button.addEventListener('click', () => setMapMode(button.dataset.mapMode));
+    button.addEventListener('click', () => {
+      const mode = button.dataset.mapMode;
+      if (mode === mapModeState.mode) {
+        setMapMode(mode);
+        mapModeState.stylePanelCollapsed = !mapModeState.stylePanelCollapsed;
+        renderStylePanel();
+        return;
+      }
+      mapModeState.stylePanelCollapsed = false;
+      setMapMode(mode);
+    });
   });
 
   const panel = $('mapStylePanel');
@@ -1709,7 +1739,7 @@ function initMapModes() {
     }
   });
 
-  mapModeState.stylePanelCollapsed = window.matchMedia('(max-width: 760px)').matches;
+  mapModeState.stylePanelCollapsed = true;
   applyMapMode();
 }
 
@@ -2432,7 +2462,7 @@ async function loadStats() {
     const visitors = Number(stats.visitors || 0);
     const label = visitors === 1 ? 'visitor' : 'visitors';
     $('siteStats').textContent =
-      `v${stats.version || '0.9.8-alpha'} · ${visitors.toLocaleString()} ${label}`;
+      `v${stats.version || '0.9.9-alpha'} · ${visitors.toLocaleString()} ${label}`;
   } catch (err) {
     // Stats are optional; keep the static version label on failure.
   }

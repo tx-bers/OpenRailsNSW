@@ -1,6 +1,6 @@
 # 🚆 OpenRailsNSW
 
-[![Version](https://img.shields.io/badge/version-0.9.8--alpha-orange?style=flat-square)](https://github.com/tx-bers/OpenRailsNSW)
+[![Version](https://img.shields.io/badge/version-0.9.9--alpha-orange?style=flat-square)](https://github.com/tx-bers/OpenRailsNSW)
 [![Status](https://img.shields.io/badge/status-alpha-orange?style=flat-square)](#project-status)
 [![GitHub stars](https://img.shields.io/github/stars/tx-bers/OpenRailsNSW?style=flat-square&logo=github)](https://github.com/tx-bers/OpenRailsNSW/stargazers)
 [![Forks](https://img.shields.io/github/forks/tx-bers/OpenRailsNSW?style=flat-square&logo=github)](https://github.com/tx-bers/OpenRailsNSW/forks)
@@ -20,7 +20,7 @@ OpenRailsNSW is a web-based railway tracking platform that displays live Sydney 
 ## Features
 
 - Live Sydney Trains vehicle positions
-- OpenStreetMap Carto background with an independently toggleable OpenRailwayMap overlay, NSW DCS satellite imagery or custom XYZ tiles, plus Infrastructure, Operator and Line colours map modes
+- OpenStreetMap Carto background with an independently toggleable OpenRailwayMap overlay, NSW DCS satellite imagery or custom XYZ tiles, plus Infrastructure, Operator and Line colours map modes with hideable option panels
 - Level-crossing visibility modes (None, On line, All) with yard crossings hidden by default, plus grouped crossing regions with combined OSM ID, View/Edit link and tag popups
 - Vehicle information and tracking
 - Train set and carriage information where available
@@ -46,7 +46,7 @@ support? want to help? come to our discord: [https://discord.gg/NsRDu8BF](https:
 
 ## Project status
 
-**Alpha 0.9.8** - early but usable. The live map, station pages, alerts and
+**Alpha 0.9.9** - early but usable. The live map, station pages, alerts and
 rare-train spotting all work. Track a train to draw its scheduled route, see how
 fresh its last report is, and ask your own AI provider for an approximation when
 it goes quiet. Heritage and rare-event banners with AI summaries are included,
@@ -56,8 +56,9 @@ alpha.
 
 ## Changelog
 
-Latest release: **0.9.8-alpha** (23 December 2026)
+Latest release: **0.9.9-alpha** (23 December 2026)
 
+- The Infrastructure presets popup now starts hidden at the top of the map on every screen size; click the active Infrastructure, Operator or Line colours mode tab to show or hide its panel
 - Map refresh button is rate-limited: pressing it more than 3 times in 20 seconds slides a notice out from behind the button with a live countdown, hides after 5 seconds, and waits 20 seconds before another manual refresh
 - Station popups now match OpenRailwayMap's station card with OSM node/way/relation icons, monospace IDs, View/Edit links, full-width photos with attribution, rounded lowercase `train`/`present` chips and Wikidata/Wikipedia links
 - Routes lists come from OpenRailwayMap route relations with exact counts, duplicate and variant labels, coloured dots and scrolling (Parramatta 16, Strathfield 30, Wentworthville 4)
