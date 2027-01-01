@@ -3000,3 +3000,88 @@ html[data-theme="light"] .refresh-limit-count {
   }
   .refresh-limit-wrap.show { transform: none; clip-path: none; }
 }
+
+/* ---------- Site maintenance banner ---------- */
+
+.site-banner {
+  flex: 0 0 auto;
+  position: relative;
+  z-index: 1310;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 18px;
+  background: linear-gradient(90deg, #3b1b0b 0%, #4d270d 50%, #3b1b0b 100%);
+  border-bottom: 2px solid #e59a2f;
+  color: #ffe1b8;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.45;
+  text-align: center;
+  box-shadow: 0 2px 14px rgba(0, 0, 0, .35);
+}
+.site-banner::before {
+  content: "!";
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #ffb020;
+  color: #321800;
+  font-size: 13px;
+  font-weight: 900;
+  line-height: 1;
+}
+.site-banner-text {
+  min-width: 0;
+  max-width: 1480px;
+}
+html[data-theme="light"] .site-banner {
+  background: linear-gradient(90deg, #fff0cf 0%, #ffe4ad 50%, #fff0cf 100%);
+  border-bottom-color: #cf8614;
+  color: #512c00;
+  box-shadow: 0 2px 12px rgba(81, 44, 0, .14);
+}
+html[data-theme="light"] .site-banner::before {
+  background: #b85c00;
+  color: #fff8e8;
+}
+
+/* Keep the fixed-height map shell sized around the banner and top bar. */
+body.map-page {
+  display: flex;
+  flex-direction: column;
+}
+body.map-page > .site-banner,
+body.map-page > .topbar,
+body.map-page > .ticker-slot {
+  flex: 0 0 auto;
+}
+body.map-page .workspace {
+  flex: 1 1 0%;
+  height: auto;
+  min-height: 0;
+}
+
+@media (max-width: 760px) {
+  body.map-page { padding-bottom: var(--dock-h); }
+  .site-banner {
+    gap: 8px;
+    padding: 9px 12px;
+    font-size: 12px;
+    line-height: 1.4;
+  }
+  .site-banner::before {
+    width: 18px;
+    height: 18px;
+    font-size: 12px;
+  }
+}
+
+@media print {
+  .site-banner { display: none; }
+}

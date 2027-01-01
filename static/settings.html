@@ -22,6 +22,7 @@
   <link rel="stylesheet" href="/static/settings.css">
 </head>
 <body class="settings-page">
+  <div class="site-banner" id="siteBanner" role="region" aria-label="Site maintenance notice"><span class="site-banner-text">this site is no longer maintained for further notice. please do not rely on using this for boarding trains or for planning trips. dont expect things to be accurate. its to hard to maintain so im considering shutting it</span></div>
   <header class="topbar">
     <a class="brand brand-link" href="/">
       <div class="brand-icon">OR</div>
@@ -321,9 +322,18 @@
     <section class="settings-card" aria-labelledby="changelogTitle">
       <div class="settings-card-head">
         <h2 id="changelogTitle">Changelog</h2>
-        <span class="settings-card-note">Latest: v0.9.9-alpha</span>
+        <span class="settings-card-note">Latest: v0.9.10-alpha</span>
       </div>
       <div class="changelog">
+        <div class="changelog-entry">
+          <div class="changelog-entry-head">
+            <strong class="changelog-version">0.9.10-alpha</strong>
+            <span class="changelog-date">2 January 2027</span>
+          </div>
+          <ul>
+            <li>A prominent warning banner now appears at the top of every page to let visitors know the site is no longer maintained and should not be relied on for boarding trains or planning trips.</li>
+          </ul>
+        </div>
         <div class="changelog-entry">
           <div class="changelog-entry-head">
             <strong class="changelog-version">0.9.9-alpha</strong>
@@ -533,7 +543,7 @@
         <h2 id="aboutTitle">About</h2>
       </div>
       <div class="about-grid">
-        <div><span>Version</span><strong id="aboutVersion">v0.9.9-alpha</strong></div>
+        <div><span>Version</span><strong id="aboutVersion">v0.9.10-alpha</strong></div>
         <div><span>Visitors</span><strong id="aboutVisitors">—</strong></div>
         <div><span>Project</span><a href="https://github.com/tx-bers/OpenRailsNSW" target="_blank" rel="noopener noreferrer">GitHub ↗</a></div>
         <div><span>API docs</span><a href="https://github.com/tx-bers/OpenRailsNSW/blob/main/API.md" target="_blank" rel="noopener noreferrer">API.md ↗</a></div>

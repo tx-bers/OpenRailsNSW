@@ -1540,7 +1540,7 @@ const MAP_ABOUT_CONTENT = {
       <div><span>Live positions</span><strong>Transport for NSW GTFS Realtime</strong></div>
       <div><span>Base map</span><strong>OSM Carto · OpenRailwayMap · NSW DCS</strong></div>
       <div><span>Station metadata</span><strong>OpenStreetMap · Wikipedia · Wikidata</strong></div>
-      <div><span>Version</span><strong>0.9.9-alpha</strong></div>
+      <div><span>Version</span><strong>0.9.10-alpha</strong></div>
     </div>
     <div class="map-about-links">
       <a href="/timetable">Network timetable ↗</a>
@@ -1552,6 +1552,13 @@ const MAP_ABOUT_CONTENT = {
   news: `
     <h2 id="mapAboutHeading">News</h2>
     <div class="map-about-news">
+      <article class="map-about-news-item">
+        <span class="map-about-version">v0.9.10-alpha</span>
+        <strong>Site maintenance warning</strong>
+        <p>A prominent warning banner now appears at the top of every page to let visitors
+           know the site is no longer maintained and should not be relied on for boarding
+           trains or planning trips.</p>
+      </article>
       <article class="map-about-news-item">
         <span class="map-about-version">v0.9.9-alpha</span>
         <strong>Cleaner map: presets hidden by default</strong>
@@ -2462,7 +2469,7 @@ async function loadStats() {
     const visitors = Number(stats.visitors || 0);
     const label = visitors === 1 ? 'visitor' : 'visitors';
     $('siteStats').textContent =
-      `v${stats.version || '0.9.9-alpha'} · ${visitors.toLocaleString()} ${label}`;
+      `v${stats.version || '0.9.10-alpha'} · ${visitors.toLocaleString()} ${label}`;
   } catch (err) {
     // Stats are optional; keep the static version label on failure.
   }

@@ -3,6 +3,15 @@
 All notable changes to **OpenRailsNSW** are recorded here. The project is in alpha, so
 versions use the `0.x.y-alpha` format and may include breaking changes.
 
+## [0.9.10-alpha] - 2 January 2027
+
+### Added
+
+- **Site maintenance warning banner**: a prominent banner now sits at the top of every page
+  (map, timetable, events and settings) announcing that the site is no longer maintained and
+  warning visitors not to rely on it for boarding trains or planning trips. The map layout
+  adjusts around the banner on desktop and mobile, with dark and light theme styling.
+
 ## [0.9.9-alpha] - 23 December 2026
 
 ### Changed
